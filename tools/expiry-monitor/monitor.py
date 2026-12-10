@@ -13,6 +13,7 @@ import sys
 
 UTC = dt.timezone.utc
 NON_FAILING = {"healthy", "no-expiring-credentials", "no-expiry"}
+ADVISORY_STATUSES = {"14-days", "30-days", "60-days"}
 
 
 def classify(expires, now):
@@ -116,6 +117,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--azure", action="store_true")
+    parser.add_argument("--warn-on-upcoming", action="store_true",
+                        help="Report 14-, 30- and 60-day expiry warnings without failing the scan")
     parser.add_argument("--output", default="expiry-report")
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
@@ -129,7 +132,15 @@ def main():
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             summary.write(rendered)
     print(rendered)
-    return int(any(item["status"] not in NON_FAILING for item in report["items"]))
+    findings = {item["status"] for item in report["items"]} - NON_FAILING
+    if args.warn_on_upcoming:
+        if actions_output := os.getenv("GITHUB_OUTPUT"):
+            with open(actions_output, "a", encoding="utf-8") as output:
+                output.write(f"needs_attention={str(bool(findings)).lower()}\n")
+            if findings & ADVISORY_STATUSES:
+                print("::warning title=Upcoming Azure expiry::See the expiry report and the repository's expiry alert.")
+        findings -= ADVISORY_STATUSES
+    return int(bool(findings))
 
 
 if __name__ == "__main__":
