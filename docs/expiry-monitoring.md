@@ -2,7 +2,7 @@
 
 The public monitor checks actual TLS certificates daily at 11:15 UTC across RavenXpress, TEMS and Aexion Solutions. The Azure reusable monitor runs under each caller's environment-bound OIDC identity. It lists expiry metadata for explicitly inventoried Entra apps, subscription App Service certificates, and enabled Key Vault secrets, keys and certificates. It never reads secret values, private keys, app settings or GitHub secret contents.
 
-Warnings start at 60 days, with 30/14/7-day bands. Expired, unknown and unavailable targets fail the run. Failed checks preserve metadata reports for 30 days and maintain one open GitHub issue per scope; a complete successful run closes it. Job summaries contain the full result. Repository owners should watch these alert issues and enable Actions failure notifications. Updating an existing issue does not guarantee a new notification; the open issue and failing daily run remain the durable signals. No external email service is configured.
+Azure scans report 60-, 30- and 14-day expiry bands as workflow warnings and keep one GitHub issue open per environment. Seven days or fewer, expired credentials, unknown expiry and unavailable checks fail the Azure run. The public TLS monitor continues to fail on all expiry warnings. Runs preserve metadata reports for 30 days and include the full result in the job summary. A clean scan closes its alert issue. Repository owners should watch these issues and enable Actions failure notifications. Updating an existing issue does not guarantee a new notification. No external email service is configured.
 
 ## Activation
 

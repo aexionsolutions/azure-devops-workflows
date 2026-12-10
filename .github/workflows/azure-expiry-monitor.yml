@@ -50,7 +50,8 @@ jobs:
           Path('azure-targets.json').write_text(json.dumps({'subscriptions': [os.environ['SUBSCRIPTION']], 'applications': json.loads(os.environ['APPLICATIONS'])}))
           PY
       - name: Check expiry metadata
-        run: python3 tools/expiry-monitor/monitor.py --config azure-targets.json --azure
+        id: scan
+        run: python3 tools/expiry-monitor/monitor.py --config azure-targets.json --azure --warn-on-upcoming
       - name: Preserve metadata report
         if: always()
         uses: actions/upload-artifact@v7
@@ -63,6 +64,7 @@ jobs:
         uses: actions/github-script@v8
         env:
           MONITOR_STATUS: ${{ job.status }}
+          NEEDS_ATTENTION: ${{ steps.scan.outputs.needs_attention }}
           MONITOR_ENV: ${{ inputs.environment }}
         with:
           script: |
@@ -70,7 +72,7 @@ jobs:
             const {owner, repo} = context.repo;
             const issues = await github.paginate(github.rest.issues.listForRepo, {owner, repo, state: 'open', creator: 'github-actions[bot]', per_page: 100});
             const existing = issues.find(i => !i.pull_request && i.title === title);
-            if (process.env.MONITOR_STATUS !== 'success') {
+            if (process.env.MONITOR_STATUS !== 'success' || process.env.NEEDS_ATTENTION === 'true') {
               const body = `Expiry warning or incomplete Azure check. Review the metadata report and logs: https://github.com/${owner}/${repo}/actions/runs/${context.runId}\n\nAn authentication or permission failure is a coverage gap, not a healthy result. Validate renewal and dependent applications before retiring a credential.`;
               if (existing) await github.rest.issues.update({owner, repo, issue_number: existing.number, body});
               else await github.rest.issues.create({owner, repo, title, body});

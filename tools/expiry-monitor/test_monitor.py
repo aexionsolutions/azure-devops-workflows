@@ -18,6 +18,36 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(monitor.classify((now + dt.timedelta(days=days)).isoformat(), now), (expected, days))
         self.assertEqual(monitor.classify(None, now), ("unknown", None))
 
+    @patch("monitor.collect")
+    def test_github_advisories_keep_the_alert_open_and_actionable_errors_fail(self, collect):
+        cases = [
+            (["healthy", "no-expiry"], True, 0, False),
+            (["60-days", "30-days", "14-days"], True, 0, True),
+            (["30-days", "urgent"], True, 1, True),
+            (["expired"], True, 1, True),
+            (["unknown"], True, 1, True),
+            (["60-days", "unavailable"], True, 1, True),
+            (["60-days"], False, 1, None),
+        ]
+        for statuses, warn_on_upcoming, exit_code, needs_attention in cases:
+            with self.subTest(statuses=statuses), tempfile.TemporaryDirectory() as folder:
+                config = Path(folder) / "config.json"
+                config.write_text(json.dumps({"hosts": ["example.com"]}))
+                output = Path(folder) / "github-output"
+                collect.return_value = {"checkedAt": "now", "items": [
+                    {"kind": "tls", "name": "example.com", "status": status, "days": None}
+                    for status in statuses
+                ]}
+                argv = ["monitor", "--config", str(config), "--output", str(Path(folder) / "report")]
+                if warn_on_upcoming:
+                    argv.append("--warn-on-upcoming")
+                with patch("sys.argv", argv), patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": ""}), patch("builtins.print"):
+                    self.assertEqual(monitor.main(), exit_code)
+                if needs_attention is None:
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(output.read_text(encoding="utf-8"), f"needs_attention={str(needs_attention).lower()}\n")
+
     @patch("monitor.tls_expiry", side_effect=OSError("sensitive provider response"))
     def test_unreachable_is_not_healthy_or_leaked(self, _):
         result = monitor.collect({"hosts": ["example.com"]})
