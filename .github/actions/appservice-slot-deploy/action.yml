@@ -47,6 +47,10 @@ inputs:
     description: Opt in to removing generated Next cache and old Oryx archives before a prebuilt Next package is extracted
     required: false
     default: 'false'
+  api-environment:
+    description: Set ENV and BUILD_VERSION with the mounted API package settings
+    required: false
+    default: ''
   run-from-package:
     description: Mount an immutable package for a Linux .NET app; wwwroot becomes read-only
     required: false
@@ -85,6 +89,8 @@ runs:
         DEPLOY_TIMEOUT_MINUTES: ${{ inputs.deploy-timeout-minutes }}
         CLEAN_NODE_RUNTIME: ${{ inputs.clean-node-runtime }}
         RUN_FROM_PACKAGE: ${{ inputs.run-from-package }}
+        API_ENVIRONMENT: ${{ inputs.api-environment }}
+        EXPECT_VERSION: ${{ inputs.expect-version }}
       run: bash "${{ github.action_path }}/deploy-package.sh"
 
     - name: Deploy package (production - no slots)
@@ -97,6 +103,8 @@ runs:
         DEPLOY_TIMEOUT_MINUTES: ${{ inputs.deploy-timeout-minutes }}
         CLEAN_NODE_RUNTIME: ${{ inputs.clean-node-runtime }}
         RUN_FROM_PACKAGE: ${{ inputs.run-from-package }}
+        API_ENVIRONMENT: ${{ inputs.api-environment }}
+        EXPECT_VERSION: ${{ inputs.expect-version }}
       run: bash "${{ github.action_path }}/deploy-package.sh"
 
     - name: Ensure production app is started (no slots)
@@ -126,6 +134,17 @@ runs:
         WARMUP_URL: ${{ inputs.warmup-url-prod }}
         WARMUP_TIMEOUT_MINUTES: ${{ inputs.warmup-timeout-minutes }}
       run: bash "${{ github.action_path }}/wait-for-health.sh"
+    - name: Verify staging package before swap
+      if: inputs.expect-version != '' && inputs.run-from-package == 'true' && inputs.use-slot == 'true'
+      shell: bash
+      env:
+        EXPECT: ${{ inputs.expect-version }}
+        STAGING: 'true'
+        STAGING_WARM: ${{ inputs.warmup-url-staging }}
+      run: |
+        if [ ! -f "$RUNNER_TEMP/deploy_fail.txt" ] && [ ! -f "$RUNNER_TEMP/warmup_fail.txt" ]; then
+          bash "${{ github.action_path }}/verify-package.sh"
+        fi
     - name: Swap slots (staging -> production)
       if: inputs.use-slot == 'true' && inputs.skip-swap != 'true'
       shell: bash
@@ -174,8 +193,18 @@ runs:
           exit 1
         fi
 
+    - name: Verify running package (post warm-up)
+      if: inputs.expect-version != '' && inputs.run-from-package == 'true' && (inputs.use-slot != 'true' || inputs.skip-swap != 'true')
+      shell: bash
+      env:
+        EXPECT: ${{ inputs.expect-version }}
+        STAGING: 'false'
+        WARM: ${{ inputs.warmup-url-prod }}
+        VURL: ${{ inputs.version-url }}
+      run: bash "${{ github.action_path }}/verify-package.sh"
+
     - name: Verify expected version (post warm-up)
-      if: inputs.expect-version != ''
+      if: inputs.expect-version != '' && inputs.run-from-package != 'true'
       shell: bash
       env:
         RG: ${{ inputs.resource-group }}
