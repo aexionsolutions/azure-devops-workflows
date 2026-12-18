@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - For a mounted Linux .NET API, configure the upload target in one write,
   wait for a new completed Kudu deployment and restart the target once
   before warm-up. With an expected version, require the API to report the
-  compiled release in `packageVersion` alongside `version`. See
+  compiled release in `packageVersion` alongside `version`. Allow up to three
+  minutes for an old process to drain and explain preprod parity failures. See
   [caller requirements](docs/immutable-api-packages.md) before upgrading (#64).
 
 ### Fixed

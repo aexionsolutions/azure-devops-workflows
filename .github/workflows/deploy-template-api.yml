@@ -331,8 +331,11 @@ jobs:
             exit 1
           fi
           if [ "${RFP,,}" = true ]; then
-            curl -fsS --connect-timeout 10 --max-time 30 "$URL" |
-              jq -e --arg expected "$EXPECT" '.packageVersion == $expected and .version == $expected' >/dev/null
+            if ! curl -fsS --connect-timeout 10 --max-time 30 "$URL" |
+                jq -e --arg expected "$EXPECT" '.packageVersion == $expected and .version == $expected' >/dev/null; then
+              echo "Preprod parity check failed. Could not confirm both version and packageVersion equal $EXPECT. Check the preprod metadata endpoint before promoting." >&2
+              exit 1
+            fi
             exit 0
           fi
           echo "Checking $URL contains version $EXPECT"

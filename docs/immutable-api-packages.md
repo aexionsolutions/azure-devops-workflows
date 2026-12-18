@@ -44,6 +44,9 @@ With package mode and an expected version, return JSON such as
 informational version, preserving prerelease suffixes and omitting build
 metadata. Both strings must match exactly. Staging must pass before a swap.
 Production must pass after warm-up, including deployments without a slot.
+During restart a healthy old process can still answer. The verifier polls the
+same target up to 13 times with a 10-second pause and a three-minute budget.
+It never repeats an upload, restart or swap. A sustained mismatch fails the job.
 The API preprod parity check uses both fields too. A healthy endpoint or an
 app setting alone cannot establish which release is serving requests.
 
