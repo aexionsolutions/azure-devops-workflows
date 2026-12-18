@@ -39,9 +39,9 @@ uses: aexionsolutions/azure-devops-workflows/.github/workflows/azure-infra-deplo
 
 ### 6. Merge and Release
 
-After merge:
-1. Create and push version tag: `git tag v1.1.0 && git push --tags`
-2. Create GitHub release with changelog
+1. For a patch release, include a conventional commit such as `fix: verify the running API package`. The [Version Tagging workflow](.github/workflows/version-tag.yml) reads commit subjects on `main`. A PR title alone only works if it becomes the commit subject, for example in a squash merge.
+2. After merging, check **Generate Release Tag**. A successful run can skip publication when it finds no qualifying commits since the last stable tag.
+3. Wait for the workflow to publish the stable tag and GitHub release. Check the tagged commit before updating callers. Keep workflow references and their checkout inputs on the same release.
 
 ## Guidelines
 
