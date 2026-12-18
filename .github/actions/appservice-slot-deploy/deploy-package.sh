@@ -100,18 +100,41 @@ if [ -n "$SLOT" ]; then
   kudu_base="https://${APP}-${SLOT}.scm.azurewebsites.net"
 fi
 
+# Configure only the upload target. Swapping or warming it later must not
+# rewrite the settings or trigger another recycle.
+package_settings=(WEBSITE_RUN_FROM_PACKAGE=1)
+if [ -n "${API_ENVIRONMENT:-}" ] && [ -n "${EXPECT_VERSION:-}" ]; then
+  package_settings+=("BUILD_VERSION=$EXPECT_VERSION" "ENV=$API_ENVIRONMENT")
+fi
+
+# Parse the same Kudu fields on hosted runners and in local checks, including
+# when no provisioningState is returned. Only a boolean true means complete.
+read_deployment() {
+  node -e '
+    try {
+      const row = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+      for (const field of [row.id, row.status, row.provisioningState, row.complete === true, row.status_text]) {
+        console.log(String(field ?? "").replace(/[\r\n]/g, " "));
+      }
+    } catch { process.exit(1); }
+  ' "$1"
+}
+
 previous_deployment_id=""
 if [ -n "$user" ] && [ -n "$pass" ]; then
   before_file="_logs/${target}-kudu-before.json"
-  if curl -fsS -u "$user:$pass" "$kudu_base/api/deployments/latest" -o "$before_file" 2>"_logs/${target}-kudu-before.err"; then
-    if command -v jq >/dev/null 2>&1; then
-      previous_deployment_id=$(jq -r '.id // ""' "$before_file")
-    else
-      previous_deployment_id=$(grep -o '"id":"[^"]*"' "$before_file" | head -n1 | cut -d: -f2 | tr -d '"')
-    fi
-    if [ -n "$previous_deployment_id" ]; then
-      echo "Previous Kudu deployment id: $previous_deployment_id"
-    fi
+  before_http=""
+  if before_http=$(curl -fsS --connect-timeout 10 --max-time 30 -w '%{http_code}' -u "$user:$pass" "$kudu_base/api/deployments/latest" -o "$before_file" 2>"_logs/${target}-kudu-before.err"); then
+    mapfile -t before < <(read_deployment "$before_file")
+    previous_deployment_id="${before[0]:-}"
+  fi
+  if [ -n "$previous_deployment_id" ]; then
+    echo "Previous Kudu deployment id: $previous_deployment_id"
+  elif [ "$RUN_FROM_PACKAGE" = true ] && [ "$deploy_mode" = zipdeploy ] && [ "$before_http" != 404 ]; then
+    # A first deployment has no history. A transient error must not let
+    # the previous successful deployment stand in for this one.
+    echo "deploy baseline-failed $target" > "$RUNNER_TEMP/deploy_fail.txt"
+    exit 0
   fi
 fi
 
@@ -133,7 +156,7 @@ if [ "$deploy_mode" = "zipdeploy" ]; then
         # Never overwrite DLLs still being lazily read by the running process.
         echo 'Using an immutable Linux .NET package; wwwroot is read-only.'
         az webapp config appsettings set -g "$RG" -n "$APP" "${slot_args[@]}" --settings \
-          WEBSITE_RUN_FROM_PACKAGE=1 SCM_DO_BUILD_DURING_DEPLOYMENT=false --output none
+          "${package_settings[@]}" SCM_DO_BUILD_DURING_DEPLOYMENT=false --output none
         if [ "$SCM_SETTLE_SECONDS" -gt 0 ]; then sleep "$SCM_SETTLE_SECONDS"; fi
       elif [ -f "$settings_marker" ]; then
         echo 'Web settings and SCM replacement were prepared before deployment; no further settings writes.'
@@ -171,6 +194,12 @@ if [ "$deploy_mode" = "zipdeploy" ]; then
     status=$?
   fi
 else
+  if [ "$RUN_FROM_PACKAGE" = true ] && [ -n "${API_ENVIRONMENT:-}" ]; then
+    if ! az webapp config appsettings set -g "$RG" -n "$APP" "${slot_args[@]}" --settings "${package_settings[@]}" --output none; then
+      echo "deploy settings-failed $target" > "$RUNNER_TEMP/deploy_fail.txt"
+      exit 0
+    fi
+  fi
   timeout "${timeout_seconds}s" az webapp deploy \
     --resource-group "$RG" \
     --name "$APP" \
@@ -208,20 +237,17 @@ fi
 echo "Polling Kudu deployment status at $kudu_base ..."
 last_status=""
 while [ "$SECONDS" -lt "$deadline" ]; do
-  if curl -fsS -u "$user:$pass" "$kudu_base/api/deployments/latest" -o "$kudu_latest_file" 2>"_logs/${target}-kudu-latest.err"; then
-    if command -v jq >/dev/null 2>&1; then
-      deployment_id=$(jq -r '.id // "<unknown>"' "$kudu_latest_file")
-      status_value=$(jq -r '.status // "<unknown>"' "$kudu_latest_file")
-      provisioning_state=$(jq -r '.provisioningState // "<unknown>"' "$kudu_latest_file")
-      status_text=$(jq -r '.status_text // ""' "$kudu_latest_file")
-      complete=$(jq -r '.complete // "<unknown>"' "$kudu_latest_file")
-    else
-      deployment_id="<jq-unavailable>"
-      status_value=$(grep -o '"status":[0-9]*' "$kudu_latest_file" | head -n1 | cut -d: -f2)
-      provisioning_state=$(grep -o '"provisioningState":"[^"]*"' "$kudu_latest_file" | head -n1 | cut -d: -f2 | tr -d '"')
-      status_text=""
-      complete="<unknown>"
+  if curl -fsS --connect-timeout 10 --max-time 30 -u "$user:$pass" "$kudu_base/api/deployments/latest" -o "$kudu_latest_file" 2>"_logs/${target}-kudu-latest.err"; then
+    mapfile -t latest < <(read_deployment "$kudu_latest_file")
+    if [ "${#latest[@]}" -lt 5 ]; then
+      sleep "$poll_interval_seconds"
+      continue
     fi
+    deployment_id="${latest[0]}"
+    status_value="${latest[1]}"
+    provisioning_state="${latest[2]}"
+    complete="${latest[3]}"
+    status_text="${latest[4]}"
 
     current="id=${deployment_id} status=${status_value} provisioningState=${provisioning_state} complete=${complete} ${status_text}"
     if [ "$current" != "$last_status" ]; then
@@ -235,9 +261,27 @@ while [ "$SECONDS" -lt "$deadline" ]; do
       continue
     fi
 
+    if [ "$RUN_FROM_PACKAGE" = true ] && [ "$deploy_mode" = zipdeploy ]; then
+      # Kudu can advertise success before the final completion record.
+      if [ "$status_value" = 3 ] || [ "$provisioning_state" = Failed ]; then
+        echo "deploy kudu-failed $target" > "$RUNNER_TEMP/deploy_fail.txt"
+        exit 0
+      fi
+      if [ -z "$deployment_id" ] || [ "$deployment_id" = '<unknown>' ] || [ "$status_value" != 4 ] || [ "$complete" != true ]; then
+        sleep "$poll_interval_seconds"
+        continue
+      fi
+      # A settings recycle before zipdeploy mounted the previous pointer.
+      # Restart once after Kudu has switched SitePackages, before any health probe.
+      if ! az webapp restart -g "$RG" -n "$APP" "${slot_args[@]}" --output none; then
+        echo "deploy restart-failed $target" > "$RUNNER_TEMP/deploy_fail.txt"
+        exit 0
+      fi
+    fi
+
     if [ "$status_value" = "4" ] || [ "$provisioning_state" = "Succeeded" ]; then
       curl -fsS -u "$user:$pass" "$kudu_base/api/deployments/$deployment_id/log" -o "$kudu_log_file" 2>"_logs/${target}-kudu-latest-log.err" || true
-      # Linux zipdeploy already restarts the container. Restarting it again
+      # Extracted Linux zipdeploy already restarts the container. Restarting it again
       # here cancels an in-progress cold start (observed on rx-dev-web).
       echo "Package deployment completed for $APP ($target)."
       exit 0

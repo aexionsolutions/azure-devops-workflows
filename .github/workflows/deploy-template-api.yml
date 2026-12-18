@@ -264,31 +264,23 @@ jobs:
           echo "run_from_package=$RFP" >> $GITHUB_OUTPUT
           echo "rg=$RG" >> $GITHUB_OUTPUT
 
-      - name: Configure WEBSITE_RUN_FROM_PACKAGE
+      - name: Configure extracted deployment
+        if: steps.resolve.outputs.run_from_package != 'true'
         shell: bash
         env:
           RG: ${{ steps.resolve.outputs.rg }}
           APP: ${{ inputs['app-name'] }}
           USE: ${{ steps.resolve.outputs.use_slot }}
-          RFP: ${{ steps.resolve.outputs.run_from_package }}
         run: |
           set -euo pipefail
-          if [ "$RFP" = "true" ]; then
-            if [ "$USE" = "true" ]; then
-              az webapp config appsettings set -g "$RG" -n "$APP" --slot staging --settings WEBSITE_RUN_FROM_PACKAGE=1
-            else
-              az webapp config appsettings set -g "$RG" -n "$APP" --settings WEBSITE_RUN_FROM_PACKAGE=1
-            fi
+          if [ "$USE" = "true" ]; then
+            az webapp config appsettings delete -g "$RG" -n "$APP" --slot staging --setting-names WEBSITE_RUN_FROM_PACKAGE || true
           else
-            if [ "$USE" = "true" ]; then
-              az webapp config appsettings delete -g "$RG" -n "$APP" --slot staging --setting-names WEBSITE_RUN_FROM_PACKAGE || true
-            else
-              az webapp config appsettings delete -g "$RG" -n "$APP" --setting-names WEBSITE_RUN_FROM_PACKAGE || true
-            fi
+            az webapp config appsettings delete -g "$RG" -n "$APP" --setting-names WEBSITE_RUN_FROM_PACKAGE || true
           fi
 
       - name: Set BUILD_VERSION app setting
-        if: inputs['expect-version'] != ''
+        if: steps.resolve.outputs.run_from_package != 'true' && inputs['expect-version'] != ''
         shell: bash
         env:
           RG: ${{ steps.resolve.outputs.rg }}
@@ -300,10 +292,10 @@ jobs:
           set -euo pipefail
           echo "Setting BUILD_VERSION=$VERSION on $APP..."
           if [ "$USE" = "true" ]; then
-            az webapp config appsettings set -g "$RG" -n "$APP" --slot staging --settings BUILD_VERSION="$VERSION" ENV="$ENV"
-            az webapp config appsettings set -g "$RG" -n "$APP" --settings BUILD_VERSION="$VERSION" ENV="$ENV"
+            az webapp config appsettings set -g "$RG" -n "$APP" --slot staging --settings BUILD_VERSION="$VERSION" ENV="$ENV" --output none
+            az webapp config appsettings set -g "$RG" -n "$APP" --settings BUILD_VERSION="$VERSION" ENV="$ENV" --output none
           else
-            az webapp config appsettings set -g "$RG" -n "$APP" --settings BUILD_VERSION="$VERSION" ENV="$ENV"
+            az webapp config appsettings set -g "$RG" -n "$APP" --settings BUILD_VERSION="$VERSION" ENV="$ENV" --output none
           fi
 
       - name: Deploy via composite
@@ -316,6 +308,7 @@ jobs:
           use-slot: ${{ steps.resolve.outputs.use_slot }}
           warmup-url-staging: ${{ inputs['warmup-url-staging'] }}
           warmup-url-prod: ${{ inputs['warmup-url-prod'] }}
+          api-environment: ${{ inputs.environment }}
           skip-swap: 'true'
           expect-version: ${{ inputs['expect-version'] }}
           version-url: ${{ inputs['version-url'] }}
@@ -330,11 +323,17 @@ jobs:
         env:
           EXPECT: ${{ inputs['expect-version'] }}
           URL: ${{ inputs['preprod-version-url'] }}
+          RFP: ${{ inputs['run-from-package'] }}
         run: |
           set -euo pipefail
           if [ -z "${EXPECT:-}" ] || [ -z "${URL:-}" ]; then
             echo "Parity gate misconfigured: expect-version or preprod-version-url missing" >&2
             exit 1
+          fi
+          if [ "${RFP,,}" = true ]; then
+            curl -fsS --connect-timeout 10 --max-time 30 "$URL" |
+              jq -e --arg expected "$EXPECT" '.packageVersion == $expected and .version == $expected' >/dev/null
+            exit 0
           fi
           echo "Checking $URL contains version $EXPECT"
           BODY=$(curl -fsSL --max-time 20 "$URL" || true)
@@ -875,48 +874,6 @@ jobs:
           esac
           echo "run_from_package=$RFP" >> $GITHUB_OUTPUT
           echo "rg=$RG" >> $GITHUB_OUTPUT
-
-      - name: Configure WEBSITE_RUN_FROM_PACKAGE
-        shell: bash
-        env:
-          RG: ${{ steps.resolve.outputs.rg }}
-          APP: ${{ inputs['app-name'] }}
-          USE: ${{ steps.resolve.outputs.use_slot }}
-          RFP: ${{ steps.resolve.outputs.run_from_package }}
-        run: |
-          set -euo pipefail
-          if [ "$RFP" = "true" ]; then
-            if [ "$USE" = "true" ]; then
-              az webapp config appsettings set -g "$RG" -n "$APP" --slot staging --settings WEBSITE_RUN_FROM_PACKAGE=1
-            else
-              az webapp config appsettings set -g "$RG" -n "$APP" --settings WEBSITE_RUN_FROM_PACKAGE=1
-            fi
-          else
-            if [ "$USE" = "true" ]; then
-              az webapp config appsettings delete -g "$RG" -n "$APP" --slot staging --setting-names WEBSITE_RUN_FROM_PACKAGE || true
-            else
-              az webapp config appsettings delete -g "$RG" -n "$APP" --setting-names WEBSITE_RUN_FROM_PACKAGE || true
-            fi
-          fi
-
-      - name: Set BUILD_VERSION app setting
-        if: inputs['expect-version'] != ''
-        shell: bash
-        env:
-          RG: ${{ steps.resolve.outputs.rg }}
-          APP: ${{ inputs['app-name'] }}
-          VERSION: ${{ inputs['expect-version'] }}
-          ENV: ${{ inputs['environment'] }}
-          USE: ${{ steps.resolve.outputs.use_slot }}
-        run: |
-          set -euo pipefail
-          echo "Setting BUILD_VERSION=$VERSION on $APP..."
-          if [ "$USE" = "true" ]; then
-            az webapp config appsettings set -g "$RG" -n "$APP" --slot staging --settings BUILD_VERSION="$VERSION" ENV="$ENV"
-            az webapp config appsettings set -g "$RG" -n "$APP" --settings BUILD_VERSION="$VERSION" ENV="$ENV"
-          else
-            az webapp config appsettings set -g "$RG" -n "$APP" --settings BUILD_VERSION="$VERSION" ENV="$ENV"
-          fi
 
       - name: Swap slots + warmup production
         uses: ./shared/.github/actions/appservice-slot-deploy

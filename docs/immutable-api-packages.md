@@ -23,16 +23,37 @@ https://learn.microsoft.com/en-us/azure/app-service/deploy-run-package
   Existing Windows OneDeploy remains supported; Node defaults to extraction.
 - API application files become read-only. Keep uploads, keys and generated
   output outside `wwwroot` (for example, the existing blob storage/key services).
-- The initial setting change recycles the app. Basic plans have no staging slot;
-  coordinate a Dev maintenance interval, then verify API health and version.
-  Premium/Standard slot deployment still requires normal warm-up and swap gates.
-- Rollback uses the preceding complete package. Deliberately disabling package
-  mode requires a reviewed workflow change and a coordinated deployment.
+- Supply `expect-version` as the release label without its leading `v`. Provide
+  a production `version-url` or a health URL ending in `/healthz`. For a slot,
+  provide the staging health URL ending in `/healthz` too. The verifier derives
+  the slot's own `/_meta` URL so production cannot certify staging.
 
-This correction does not resize any plan, raise request timeouts, retry writes,
-or establish the cause of operating-time database/application stalls. No live
-environment was changed during development of this fix.
+## What counts as a successful deployment
 
-Validation: 53/53 deployment contract checks on Linux, including immutable
-configuration surviving through upload, rejected runtimes/modes, configuration
-failure blocking upload, retained Node extraction and Windows OneDeploy.
+On Linux, the upload step writes package settings together on the target.
+This can recycle the existing process. A first deployment can have no Kudu
+history (HTTP 404). A failed baseline lookup stops the upload. After upload,
+the action waits for a new deployment ID, status 4 and `complete: true`.
+It then explicitly restarts that target once before warm-up. The later
+traffic step leaves settings alone. Node extraction and Windows OneDeploy
+keep their own restart behaviour.
+
+With package mode and an expected version, return JSON such as
+`{"version":"1.2.3","packageVersion":"1.2.3"}`. The API reads `version` from
+`BUILD_VERSION` and derives `packageVersion` from the published assembly's
+informational version, preserving prerelease suffixes and omitting build
+metadata. Both strings must match exactly. Staging must pass before a swap.
+Production must pass after warm-up, including deployments without a slot.
+The API preprod parity check uses both fields too. A healthy endpoint or an
+app setting alone cannot establish which release is serving requests.
+
+Before upgrading, confirm the caller and intended rollback packages expose
+both fields. A legacy package without `packageVersion` fails verification.
+Keep the earlier workflow pin available for rollback and independently
+verify the running build if a legacy rollback is necessary. On plans with
+no staging slot, a failed verification stops the workflow after deployment.
+It cannot undo that deployment automatically.
+
+The local Linux tests simulate Kudu, application settings, restart failures
+and mismatched metadata. Validate the actual mount and version on a
+non-production target before wider rollout.
