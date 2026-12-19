@@ -18,6 +18,9 @@ jobs:
         run: python3 -m pip install -r tools/expiry-monitor/requirements-test.txt
       - name: Test monitor
         run: python3 -m unittest discover -s tools/expiry-monitor -v
+      - name: Test expiry alert handling
+        if: github.event_name == 'pull_request'
+        run: node --test tools/expiry-monitor/alert.test.cjs
       - name: Check live public TLS certificates
         id: scan
         if: github.event_name != 'pull_request'

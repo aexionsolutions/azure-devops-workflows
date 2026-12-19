@@ -60,8 +60,10 @@ class MonitorTests(unittest.TestCase):
         ]
         for filename, label, targets in scans:
             workflow = (workflows / filename).read_text(encoding="utf-8")
-            command = next(line.strip() for line in workflow.splitlines()
-                           if line.strip().startswith("run: python3 tools/expiry-monitor/monitor.py "))
+            scan = next(step for step in workflow.split("\n      - ")
+                        if "run: python3 tools/expiry-monitor/monitor.py " in step)
+            self.assertIn("id: scan", [line.strip() for line in scan.splitlines()], filename)
+            command = next(line.strip() for line in scan.splitlines() if line.strip().startswith("run: "))
             self.assertIn("NEEDS_ATTENTION: ${{ steps.scan.outputs.needs_attention }}", workflow)
             for days, result in [(61, 0), (60, 0), (30, 0), (14, 0), (7, 1), (-1, 1)]:
                 with self.subTest(scan=label, days=days), tempfile.TemporaryDirectory() as folder:
