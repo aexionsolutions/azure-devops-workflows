@@ -2,7 +2,11 @@
 
 The public monitor checks actual TLS certificates daily at 11:15 UTC across RavenXpress, TEMS and Aexion Solutions. The Azure reusable monitor runs under each caller's environment-bound OIDC identity. It lists expiry metadata for explicitly inventoried Entra apps, subscription App Service certificates, and enabled Key Vault secrets, keys and certificates. It never reads secret values, private keys, app settings or GitHub secret contents.
 
-Azure scans report 60-, 30- and 14-day expiry bands as workflow warnings and keep one GitHub issue open per environment. Seven days or fewer, expired credentials, unknown expiry and unavailable checks fail the Azure run. The public TLS monitor continues to fail on all expiry warnings. Runs preserve metadata reports for 30 days and include the full result in the job summary. A clean scan closes its alert issue. Repository owners should watch these issues and enable Actions failure notifications. Updating an existing issue does not guarantee a new notification. No external email service is configured.
+The expiry thresholds live in [`monitor.py`](../tools/expiry-monitor/monitor.py). [One public check](../.github/workflows/expiry-monitor.yml) reads the [host list](../tools/expiry-monitor/public.json) without an Azure login. For Azure inventory, each application repository supplies its schedule, environment, identity and target applications to the [same reusable workflow](../.github/workflows/azure-expiry-monitor.yml). Keep the thresholds in the shared monitor so changes apply consistently across callers. Certificate renewal remains a separate operation with its own permissions.
+
+Both scheduled monitors report the 60-, 30- and 14-day expiry bands as warnings. They fail when seven days or fewer remain, an item has expired, its expiry is unknown or a check cannot complete. For example, a Dev wildcard certificate with 45 days left produces a warning while it waits for the 30-day renewal window.
+
+The public TLS monitor keeps one issue open across all hosts. Azure monitoring keeps one issue open per environment. Each scan updates the issue until a complete scan has no warnings or failures. Runs preserve metadata reports for 30 days and include the full result in the job summary. Repository owners should watch these issues and enable Actions failure notifications. Updating an existing issue does not guarantee a new notification. No external email service is configured.
 
 ## Activation
 
