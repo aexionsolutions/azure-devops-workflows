@@ -19,8 +19,9 @@ jobs:
       - name: Test monitor
         run: python3 -m unittest discover -s tools/expiry-monitor -v
       - name: Check live public TLS certificates
+        id: scan
         if: github.event_name != 'pull_request'
-        run: python3 tools/expiry-monitor/monitor.py --config tools/expiry-monitor/public.json
+        run: python3 tools/expiry-monitor/monitor.py --config tools/expiry-monitor/public.json --warn-on-upcoming
       - name: Preserve metadata report
         if: always() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
@@ -33,14 +34,22 @@ jobs:
         uses: actions/github-script@v8
         env:
           MONITOR_STATUS: ${{ job.status }}
+          NEEDS_ATTENTION: ${{ steps.scan.outputs.needs_attention }}
         with:
           script: |
             const title = '[expiry-monitor] Public TLS needs attention';
             const {owner, repo} = context.repo;
             const issues = await github.paginate(github.rest.issues.listForRepo, {owner, repo, state: 'open', creator: 'github-actions[bot]', per_page: 100});
             const existing = issues.find(i => !i.pull_request && i.title === title);
-            if (process.env.MONITOR_STATUS !== 'success') {
-              const body = `Expiry warning or incomplete check. Review the metadata report and logs: https://github.com/${owner}/${repo}/actions/runs/${context.runId}\n\nCheck the served certificate, renewal job and binding. Do not replace secrets blindly. This issue stays open until a complete successful scan.`;
+            const {MONITOR_STATUS, NEEDS_ATTENTION} = process.env;
+            if (MONITOR_STATUS === 'success' && !['true', 'false'].includes(NEEDS_ATTENTION)) {
+              core.setFailed('The public TLS scan did not report its alert status.');
+            }
+            if (MONITOR_STATUS !== 'success' || NEEDS_ATTENTION !== 'false') {
+              const summary = MONITOR_STATUS === 'success' && NEEDS_ATTENTION === 'true'
+                ? 'A certificate is approaching expiry. Check its renewal schedule.'
+                : 'A certificate needs urgent attention or the check was incomplete. Check the served certificate, renewal job and binding.';
+              const body = `${summary} Review the [expiry report and logs](https://github.com/${owner}/${repo}/actions/runs/${context.runId}).\n\nThis issue closes when every monitored host passes without warnings.`;
               if (existing) await github.rest.issues.update({owner, repo, issue_number: existing.number, body});
               else await github.rest.issues.create({owner, repo, title, body});
             } else if (existing) await github.rest.issues.update({owner, repo, issue_number: existing.number, state: 'closed'});

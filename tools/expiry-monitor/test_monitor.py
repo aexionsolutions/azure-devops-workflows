@@ -2,6 +2,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -47,6 +48,41 @@ class MonitorTests(unittest.TestCase):
                     self.assertFalse(output.exists())
                 else:
                     self.assertEqual(output.read_text(encoding="utf-8"), f"needs_attention={str(needs_attention).lower()}\n")
+
+    @patch("monitor.az")
+    @patch("monitor.tls_expiry")
+    def test_scheduled_scans_use_the_same_expiry_policy(self, tls, az):
+        # Use both workflow commands so dropping the advisory flag in either job fails this test.
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        scans = [
+            ("expiry-monitor.yml", "public TLS", {"hosts": ["example.com"]}),
+            ("azure-expiry-monitor.yml", "Azure", {"applications": ["app"]}),
+        ]
+        for filename, label, targets in scans:
+            workflow = (workflows / filename).read_text(encoding="utf-8")
+            command = next(line.strip() for line in workflow.splitlines()
+                           if line.strip().startswith("run: python3 tools/expiry-monitor/monitor.py "))
+            self.assertIn("NEEDS_ATTENTION: ${{ steps.scan.outputs.needs_attention }}", workflow)
+            for days, result in [(61, 0), (60, 0), (30, 0), (14, 0), (7, 1), (-1, 1)]:
+                with self.subTest(scan=label, days=days), tempfile.TemporaryDirectory() as folder:
+                    expiry = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days, hours=12)
+                    tls.return_value = expiry.isoformat()
+                    az.return_value = {"name": "app", "passwords": [{"id": "key", "end": expiry.isoformat()}]}
+                    config = Path(folder) / "config.json"
+                    config.write_text(json.dumps(targets))
+                    argv = shlex.split(command)[2:]
+                    argv[argv.index("--config") + 1] = str(config)
+                    argv.extend(["--output", str(Path(folder) / "report")])
+                    output = Path(folder) / "github-output"
+                    env = {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": ""}
+                    with patch("sys.argv", argv), patch.dict(os.environ, env), patch("builtins.print") as log:
+                        self.assertEqual(monitor.main(), result)
+                    self.assertTrue(output.is_file(), "Scan did not emit its alert status")
+                    expected = "false" if days > 60 else "true"
+                    self.assertEqual(output.read_text(encoding="utf-8"), f"needs_attention={expected}\n")
+                    warning = f"::warning title=Upcoming {label} expiry::"
+                    self.assertEqual(any(call.args[0].startswith(warning) for call in log.call_args_list),
+                                     7 < days <= 60)
 
     @patch("monitor.tls_expiry", side_effect=OSError("sensitive provider response"))
     def test_unreachable_is_not_healthy_or_leaked(self, _):

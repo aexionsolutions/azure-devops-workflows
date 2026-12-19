@@ -138,7 +138,8 @@ def main():
             with open(actions_output, "a", encoding="utf-8") as output:
                 output.write(f"needs_attention={str(bool(findings)).lower()}\n")
             if findings & ADVISORY_STATUSES:
-                print("::warning title=Upcoming Azure expiry::See the expiry report and the repository's expiry alert.")
+                target = "Azure" if args.azure else "public TLS"
+                print(f"::warning title=Upcoming {target} expiry::See the expiry report and the repository's expiry alert.")
         findings -= ADVISORY_STATUSES
     return int(bool(findings))
 

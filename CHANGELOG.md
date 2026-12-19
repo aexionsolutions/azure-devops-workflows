@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The daily public TLS check keeps an alert open for expiry warnings at
+  60, 30 and 14 days. It fails at seven days or fewer, on expiry or when
+  the scan cannot verify a host.
+
 - Pin browser jobs in the combined, parallel and deployed E2E workflows to
   Ubuntu 24.04. Ubuntu 26.04 from `ubuntu-latest` is rejected by callers using
   Microsoft.Playwright 1.59.0 before any Reqnroll scenario runs. Add a real .NET
