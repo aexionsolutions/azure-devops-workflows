@@ -138,6 +138,14 @@ if [ -n "$user" ] && [ -n "$pass" ]; then
   fi
 fi
 
+if [ "$RUN_FROM_PACKAGE" = true ] && [ "$deploy_mode" = zipdeploy ]; then
+  # Outside the captured upload log, so that the runner masks the SCM credentials.
+  if ! node "$action_dir/prepare-api-settings.cjs"; then
+    echo "deploy settings-preparation-failed $target" > "$RUNNER_TEMP/deploy_fail.txt"
+    exit 0
+  fi
+fi
+
 echo "Starting async package deployment for $PACKAGE to $APP ($target)."
 echo "Package size: ${package_size_bytes} bytes. Upload + completion timeout: ${DEPLOY_TIMEOUT_MINUTES}m ..."
 echo "Detected App Service runtime: ${linux_fx_version:-<windows/unknown>}; deploy mode: $deploy_mode."
@@ -155,9 +163,6 @@ if [ "$deploy_mode" = "zipdeploy" ]; then
         # Kudu stores the ZIP in SitePackages and switches the mounted package.
         # Never overwrite DLLs still being lazily read by the running process.
         echo 'Using an immutable Linux .NET package; wwwroot is read-only.'
-        az webapp config appsettings set -g "$RG" -n "$APP" "${slot_args[@]}" --settings \
-          "${package_settings[@]}" SCM_DO_BUILD_DURING_DEPLOYMENT=false --output none
-        if [ "$SCM_SETTLE_SECONDS" -gt 0 ]; then sleep "$SCM_SETTLE_SECONDS"; fi
       elif [ -f "$settings_marker" ]; then
         echo 'Web settings and SCM replacement were prepared before deployment; no further settings writes.'
       else
