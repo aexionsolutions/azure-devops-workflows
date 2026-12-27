@@ -120,6 +120,8 @@ test('a package it cannot read is never a yes', t => {
   for (const [change, reason] of [
     ...['BUILD_ID', 'prerender-manifest.json', 'app-path-routes-manifest.json', 'routes-manifest.json', 'server/pages-manifest.json'].map(file => [without('.next/' + file), /ENOENT/]),
     [files => { files['.next/BUILD_ID'] = ''; }, /no usable build ID/],
+    // The Pages Router's own data without its build: named, never a crash of the check.
+    [files => { files['.next/server/app/signin.html'] = '<script id="__NEXT_DATA__" type="application/json">{"props":{}}</script>'; }, /cannot read them: \/signin$/],
     // A future Next that writes the ID elsewhere must stop the check, not satisfy it.
     [files => { files['.next/server/app/signin.html'] = `<html>${NEW}</html>`; }, /cannot read them: \/signin$/],
     [files => { files['.next/server/app/signin.html'] = page(OLD, NEW); }, /cannot read them: \/signin$/],
@@ -134,7 +136,10 @@ test('reads the build only where Next writes it', () => {
   assert.deepEqual(builds(`<script id="__NEXT_DATA__" type="application/json">{"props":{"b":"${NEW}"},"buildId":"${OLD}"}</script>`), [OLD]);
   assert.deepEqual(builds(page(OLD) + page(OLD)), [OLD]);
   assert.deepEqual(builds(page(NEW) + `<script id="__NEXT_DATA__">{"buildId":"${OLD}"}</script>`).sort(), [NEW, OLD].sort());
-  for (const nothing of ['', `<html>${NEW}</html>`, `<script>const b = {"b":"${NEW}"}</script>`, `<script>self.__next_f.push([1,"broken)</script>${page(NEW)}`, page('')]) assert.deepEqual(builds(nothing), []);
+  for (const nothing of ['', `<html>${NEW}</html>`, `<script>const b = {"b":"${NEW}"}</script>`, `<script>self.__next_f.push([1,"broken)</script>${page(NEW)}`, page(''),
+    page(undefined), page(null), page(1234567), page([NEW]),
+    ...['{"props":{}}', '{"buildId":null}', '{"buildId":1234567}', `{"buildId":["${NEW}"]}`, 'null', '{'].map(data => `<script id="__NEXT_DATA__" type="application/json">${data}</script>`),
+  ]) assert.deepEqual(builds(nothing), [], nothing);
 });
 
 test('every page showing this release passes at once, each asked for one time', async t => {
@@ -169,10 +174,13 @@ for (const [name, route, answer, problem] of [
   ['a page that names two builds', '/signin', { body: page(NEW) + page(OLD) }, 'conflicting build IDs 7GnCw5g and u-X61IW'],
   ['a page that only mentions this build', '/signin', { body: `<html>${NEW}</html>` }, 'HTTP 200 without a readable build ID'],
   ['Azure\'s own start page', '/signin', { body: '<html>Your app is up and running</html>' }, 'HTTP 200 without a readable build ID'],
+  ['a page of the older router without its build', '/signin', { body: '<script id="__NEXT_DATA__" type="application/json">{"props":{}}</script>' }, 'HTTP 200 without a readable build ID'],
   ['no connection', '/signin', { error: 'no connection' }, 'no connection'],
   ['a redirect nobody declared', '/signin', { status: 307, location: '/maintenance?token=secret' }, 'an unexpected redirect to /maintenance'],
   ['a redirect to another site', '/signin', { status: 302, location: 'https://other.example/x' }, 'an unexpected redirect to https://other.example/x'],
   ['a redirect to nowhere', '/signin', { status: 307 }, 'HTTP 307 without a destination'],
+  ['a redirect to an address that is none', '/signin', { status: 307, location: 'https://' }, 'HTTP 307 without a destination'],
+  ['an answer that nothing changed', '/signin', { status: 304, location: '/signin' }, 'HTTP 304, expected 200'],
 ]) test(`${name} is ${problem ? 'not ' : ''}a yes`, async t => {
   assert.deepEqual((await run(released(sitePackage(t)), { [route]: answer })).problems, problem ? [`${route}: ${problem}`] : []);
 });
@@ -196,12 +204,55 @@ test('a redirect counts only where it is expected and goes where it should', asy
     ['/orders/list', { status: 307, location: '/signin' }, 'HTTP 307 to /signin, not the expected redirect'],
     ['/admin/orders', { status: 302, location: 'https://other.example/signin' }, 'HTTP 302 to https://other.example/signin, not the expected redirect'],
     ['/admin/orders', {}, 'HTTP 200 instead of the expected redirect'],
+    // From /admin/orders a browser takes "signin" to /admin/signin, and stays where it is for a 304.
+    ['/admin/orders', { status: 307, location: 'signin' }, 'HTTP 307 to /admin/signin, not the expected redirect'],
+    ['/admin/orders', { status: 307, location: '//other.example/signin' }, 'HTTP 307 to https://other.example/signin, not the expected redirect'],
+    ...[300, 304, 305, 306].map(status => ['/admin/orders', { status, location: '/signin' }, `HTTP ${status} instead of the expected redirect`]),
     ['/admin/settings', { status: 307, location: '/signin' }, 'an unexpected redirect to /signin'],
   ]) assert.deepEqual((await run(pages, { ...right, [route]: answer })).problems, [`${route}: ${problem}`]);
 });
 
+test('each way of redirecting counts, and an address relative to the page is read as a browser reads it', async t => {
+  const pages = released(sitePackage(t), '/admin/orders /signin');
+  for (const status of [301, 302, 303, 307, 308]) assert.deepEqual((await run(pages, { '/admin/orders': { status, location: '/signin' } })).problems, []);
+  for (const location of ['../signin', '../signin?returnUrl=%2Fadmin%2Forders', 'https://site.example/signin']) {
+    assert.deepEqual((await run(pages, { '/admin/orders': { status: 307, location } })).problems, [], location);
+  }
+  const beside = released(sitePackage(t), '/admin/orders /admin/settings');
+  assert.deepEqual((await run(beside, { '/admin/orders': { status: 307, location: 'settings' } })).problems, []);
+});
+
+test('a query the rule names is meant exactly, one it does not name is the site\'s, and no value reaches the log', async t => {
+  const answer = async (to, location) => {
+    const { problems, log } = await run(released(sitePackage(t), `/admin/orders ${to}`), { '/admin/orders': { status: 307, location } });
+    assert.doesNotMatch([...problems, ...log].join(), /private|tenant|returnUrl/);
+    return problems;
+  };
+  const other = ['/admin/orders: HTTP 307 to /signin with another query than expected'];
+  assert.deepEqual(await answer('/signin', '/signin?tenant=private-a&returnUrl=%2Fadmin'), []);
+  assert.deepEqual(await answer('/signin?tenant=private-a', '/signin?tenant=private-a'), []);
+  assert.deepEqual(await answer('/signin?tenant=private-a&from=x', '/signin?from=x&tenant=private%2Da'), []);
+  for (const query of ['?tenant=private-b', '', '?tenant=private-a&tenant=private-b', '?Tenant=private-a', '?tenant=private-a&returnUrl=x']) {
+    assert.deepEqual(await answer('/signin?tenant=private-a', '/signin' + query), other, query);
+  }
+  assert.deepEqual(await answer('/signin?tenant=private-a', '/other?tenant=private-a'), ['/admin/orders: HTTP 307 to /other, not the expected redirect']);
+});
+
+test('the query of a redirect the package itself declares is meant exactly too', async t => {
+  const pages = released(sitePackage(t, files => {
+    files['.next/routes-manifest.json'].redirects.push({ source: '/orders/list', destination: '/signin?from=orders', statusCode: 308 });
+    files['.next/server/app/help/prices.meta'] = { status: 307, headers: { location: '/?from=help' } };
+    delete files['.next/server/app/help/prices.html'];
+  }));
+  const right = { '/orders/list': { status: 308, location: '/signin?from=orders' }, '/help/prices': { status: 307, location: '/?from=help' } };
+  assert.deepEqual((await run(pages, right)).problems, []);
+  for (const [route, location] of [['/orders/list', '/signin?from=help'], ['/help/prices', '/']]) {
+    assert.equal((await run(pages, { ...right, [route]: { ...right[route], location } })).problems.length, 1, route);
+  }
+});
+
 test('an expected redirect has to be one of the package\'s pages, written as a pair', t => {
-  for (const [text, reason] of [['/gone /signin', /does not have: \/gone/], ['/signin', /\/from \/to/], ['signin /', /\/from \/to/], ['/signin / 307', /\/from \/to/]]) {
+  for (const [text, reason] of [['/gone /signin', /does not have: \/gone/], ['/signin', /\/from \/to/], ['signin /', /\/from \/to/], ['/signin / 307', /\/from \/to/], ['/admin/orders signin', /\/from \/to/]]) {
     assert.throws(() => released(sitePackage(t), text), reason);
   }
 });

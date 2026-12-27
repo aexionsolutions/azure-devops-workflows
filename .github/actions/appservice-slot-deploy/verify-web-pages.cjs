@@ -8,12 +8,15 @@ const { spawnSync } = require('node:child_process');
 // package contains, as a visitor does, and require the right status and the package's build in it.
 
 const BUILD = /^[A-Za-z0-9_-]{6,}$/;
+const isBuild = id => typeof id === 'string' && BUILD.test(id);
+// The only answers a browser follows. Any other 3xx, such as 304, leaves the visitor where they are, whatever it names.
+const REDIRECTS = [301, 302, 303, 307, 308];
 
 // The build IDs in the field Next itself writes: "b" in the App Router's root row, "buildId" in the
 // Pages Router's data. An ID anywhere else in the page says nothing about which build made it.
 function builds(html) {
   const found = new Set();
-  const note = (text, key) => { try { const id = JSON.parse(text)[key]; if (BUILD.test(id)) found.add(id); } catch { /* unreadable is not a build */ } };
+  const note = (text, key) => { try { const id = JSON.parse(text)[key]; if (isBuild(id)) found.add(id); } catch { /* unreadable is not a build */ } };
   for (const [, data] of html.matchAll(/<script\b[^>]*\bid="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/g)) note(data, 'buildId');
   let flight = '';
   for (const [, push] of html.matchAll(/<script\b[^>]*>self\.__next_f\.push\((\[1,[\s\S]*?\])\)<\/script>/g)) {
@@ -23,11 +26,12 @@ function builds(html) {
   return [...found];
 }
 
-// "/from /to" on each line: redirects the site decides while it answers, which no package can declare.
+// "/from /to" on each line: redirects the site decides while it answers, which no package can declare. A destination
+// without a query allows the site to add one, such as where to return to; one with a query is meant exactly.
 function declaredRedirects(text) {
   return new Map(text.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
     const [from, to, more] = line.split(/\s+/);
-    if (!from.startsWith('/') || !to || more) throw new Error('Each expected page redirect needs one page and one destination: /from /to');
+    if (!from.startsWith('/') || !/^(\/|https?:\/\/)/.test(to ?? '') || more) throw new Error('Each expected page redirect needs one page and one destination: /from /to');
     return [from, { to }];
   }));
 }
@@ -39,7 +43,7 @@ function released(root, expectedRedirects = '') {
   const read = file => fs.readFileSync(path.join(next, file), 'utf8');
   const json = file => JSON.parse(read(file));
   const build = read('BUILD_ID').trim();
-  if (!BUILD.test(build)) throw new Error('The package has no usable build ID.');
+  if (!isBuild(build)) throw new Error('The package has no usable build ID.');
 
   const prerendered = json('prerender-manifest.json').routes;
   const app = Object.entries(json('app-path-routes-manifest.json'));
@@ -75,7 +79,7 @@ function released(root, expectedRedirects = '') {
     if (fixed) {
       const meta = fs.existsSync(file + '.meta') ? JSON.parse(fs.readFileSync(file + '.meta', 'utf8')) : {};
       page.status = meta.status ?? page.status;
-      if (page.status >= 300 && page.status < 400) page.redirect = { to: meta.headers?.location, status: page.status };
+      if (REDIRECTS.includes(page.status)) page.redirect = { to: meta.headers?.location, status: page.status };
       else if (!fs.existsSync(file + '.html')) missing.push(route);
       else if (String(builds(fs.readFileSync(file + '.html', 'utf8'))) !== build) unreadable.push(route);
     }
@@ -88,21 +92,33 @@ function released(root, expectedRedirects = '') {
   return { build, pages };
 }
 
-const where = (location, origin) => {
-  try { const to = new URL(location, origin); return (to.origin === origin ? '' : to.origin) + to.pathname; } catch { return ''; }
-};
+// Where a visitor who asked for `route` ends up: as the browser works it out, from the address that was asked for.
+const target = (location, route, origin) => { try { return new URL(location, origin + route); } catch { return null; } };
+// For the log: never the query, which can hold a person's address or a token.
+const shown = (to, origin) => (to.origin === origin ? '' : to.origin) + to.pathname;
+// The same names with the same values; the order of different names says nothing.
+const query = to => JSON.stringify([...to.searchParams].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+
+// What is wrong with an answered redirect, or nothing.
+function redirectProblem(to, status, page, origin) {
+  if (!page.redirect) return `an unexpected redirect to ${shown(to, origin)}`;
+  const expected = page.redirect.to ? target(page.redirect.to, page.route, origin) : null;
+  if (!expected || shown(to, origin) !== shown(expected, origin) || ![undefined, status].includes(page.redirect.status)) {
+    return `HTTP ${status} to ${shown(to, origin)}, not the expected redirect`;
+  }
+  return expected.search && query(to) !== query(expected) ? `HTTP ${status} to ${shown(to, origin)} with another query than expected` : '';
+}
 
 // 'released' and 'redirect' (an expected one, to its expected destination) are the only good answers.
 function judge(reply, page, build, origin) {
   if (reply.error) return { is: 'unknown', detail: reply.error };
   const found = builds(reply.body);
   const other = found.length === 1 && found[0] !== build ? `build ${found[0].slice(0, 7)}` : '';
-  if (reply.status >= 300 && reply.status < 400) {
-    const to = reply.location && where(reply.location, origin);
+  if (REDIRECTS.includes(reply.status)) {
+    const to = reply.location ? target(reply.location, page.route, origin) : null;
     if (!to) return { is: 'wrong', detail: `HTTP ${reply.status} without a destination` };
-    if (!page.redirect) return { is: 'wrong', detail: `an unexpected redirect to ${to}` };
-    const right = page.redirect.to && to === where(page.redirect.to, origin) && [undefined, reply.status].includes(page.redirect.status);
-    return right ? { is: 'redirect', detail: to } : { is: 'wrong', detail: `HTTP ${reply.status} to ${to}, not the expected redirect` };
+    const problem = redirectProblem(to, reply.status, page, origin);
+    return problem ? { is: 'wrong', detail: problem } : { is: 'redirect', detail: shown(to, origin) };
   }
   if (page.redirect) return { is: 'wrong', detail: `HTTP ${reply.status} instead of the expected redirect` };
   if (reply.status !== page.status) return { is: 'wrong', detail: [`HTTP ${reply.status}, expected ${page.status}`, other].filter(Boolean).join(', ') };

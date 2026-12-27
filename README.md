@@ -480,7 +480,10 @@ stops the check. A matching version setting is not evidence for the pages.
 A redirect counts only when it is expected, goes to its expected destination and
 is listed separately. Redirects in the site's configuration and pages finished as
 a redirect are read from the package. A page that redirects while it answers,
-for example to a sign-in, needs a line in `page-redirects`.
+for example to a sign-in, needs a line in `page-redirects`. The destination is
+worked out from the page's address, as a browser does, and only 301, 302, 303, 307
+and 308 count. A destination without a query allows the site to add one, such as
+where to return to; a query you write is meant exactly.
 
 ### api-deploy.yml
 
