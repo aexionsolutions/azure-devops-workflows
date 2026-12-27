@@ -55,6 +55,22 @@ customer/driver content is not established. Current artifact inspection shows
 some public/client shells are prerendered; forcing artifact replacement protects
 those too. PR685's dynamic admin boundary remains useful and is not removed.
 
+### Update, 27 December 2026: the files that were kept
+
+Next 16.3.8 and later copies each finished page it serves into
+`.next/server/route-cache/<kind>/<hash of the route>/$/<page>.html` and reads that
+copy first from then on. Neither the path nor the file names the build. No package
+contains the folder, so neither artifact replacement nor removing `.next/cache`
+touches it. Laying five published packages over each other locally, with a few
+pages opened after each, gives the same result as the affected site: a page stays
+on the build that was running when it was first opened. The first such package was
+the site's first release with that Next version. This fits the November symptom,
+whose files were not kept.
+
+The cleanup now removes that folder too, and the deployment checks the pages the
+target serves. A site can also stop writing the copies, with
+`experimental: { isrFlushToDisk: false }`; a rollback then finds none either.
+
 ## Validation and deployment
 
 Contract tests run the real shell scripts with synthetic curl/Azure responses
