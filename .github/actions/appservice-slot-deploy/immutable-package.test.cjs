@@ -84,7 +84,7 @@ exec bash "${unix(path.join(__dirname, 'deploy-package.sh'))}"
       cwd: root, encoding: 'utf8', timeout: 20000, windowsHide: true,
       env: { ...process.env, RG: 'qa-rg', APP: 'qa-app', PACKAGE: unix(path.join(root, 'package.zip')),
         RUNNER_TEMP: unix(root), FIXTURE_ROOT: unix(root), FIXTURE_RUNTIME: runtime,
-        RUN_FROM_PACKAGE: mode, CLEAN_NODE_RUNTIME: 'false', 
+        RUN_FROM_PACKAGE: mode, CLEAN_NODE_RUNTIME: 'false',
         DEPLOY_TIMEOUT_MINUTES: '1', FAIL_SETTINGS: String(failSettings), SLOT: '', SCENARIO: '',
         API_ENVIRONMENT: 'dev', EXPECT_VERSION: '1.2.3', ...overrides },
     });
