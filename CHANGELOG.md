@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deployment
 
+- A mounted Linux .NET API is no longer uploaded while Azure is still replacing
+  the SCM container after the settings write. Write only settings that differ and
+  wait for the replacement itself instead of 45 seconds; without it, stop before
+  the upload. See [the follow-up](docs/kudu-settings-recycle.md).
+
 - For a mounted Linux .NET API, configure the upload target in one write,
   wait for a new completed Kudu deployment and restart the target once
   before warm-up. With an expected version, require the API to report the

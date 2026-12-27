@@ -7,6 +7,7 @@ const { spawnSync } = require('node:child_process');
 const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
 const unix = value => value.replaceAll('\\', '/').replace(/^([A-Za-z]):/, (_, drive) => '/' + drive.toLowerCase());
 
+// The settings step has its own tests (prepare-api-settings.test.cjs); here it only succeeds or refuses.
 function deploy(mode, runtime = 'DOTNETCORE|10.0', failSettings = false, overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'immutable-package-contract-'));
   try {
@@ -25,10 +26,19 @@ case "$*" in
   *'appsettings set'*) if [ "$FAIL_SETTINGS" = true ]; then exit 13; fi;;
 esac
 `, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'node'), `#!/usr/bin/env bash
+if [[ "$1" == *prepare-api-settings.cjs ]]; then
+  echo "prepare $RG $APP [$SLOT] $API_ENVIRONMENT $EXPECT_VERSION" >> "$FIXTURE_ROOT/order"
+  if [ "$FAIL_SETTINGS" = true ]; then echo 'package upload is blocked' >&2; exit 1; fi
+  exit 0
+fi
+exec "${unix(process.execPath)}" "$@"
+`, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'curl'), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FIXTURE_ROOT/curl.calls"
 if [[ "$*" == *'/api/zipdeploy?'* ]]; then
   [ "$SCENARIO" != upload-failed ] || exit 22
+  echo upload >> "$FIXTURE_ROOT/order"
   touch "$FIXTURE_ROOT/upload"
 fi
 destination=''
@@ -63,7 +73,7 @@ if [ -n "$destination" ]; then
   printf '{"id":"%s","status":4,"provisioningState":"Succeeded","complete":true}' "$id" > "$destination"
 fi
 `, { mode: 0o755 });
-    fs.writeFileSync(path.join(bin, 'sleep'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'sleep'), '#!/usr/bin/env bash\necho "sleep $1" >> "$FIXTURE_ROOT/order"\n', { mode: 0o755 });
     fs.writeFileSync(path.join(root, 'package.zip'), 'fixture package; upload is intercepted');
     const runner = path.join(root, 'run.sh');
     fs.writeFileSync(runner, `#!/usr/bin/env bash
@@ -74,13 +84,13 @@ exec bash "${unix(path.join(__dirname, 'deploy-package.sh'))}"
       cwd: root, encoding: 'utf8', timeout: 20000, windowsHide: true,
       env: { ...process.env, RG: 'qa-rg', APP: 'qa-app', PACKAGE: unix(path.join(root, 'package.zip')),
         RUNNER_TEMP: unix(root), FIXTURE_ROOT: unix(root), FIXTURE_RUNTIME: runtime,
-        RUN_FROM_PACKAGE: mode, CLEAN_NODE_RUNTIME: 'false', SCM_SETTLE_SECONDS: '0',
+        RUN_FROM_PACKAGE: mode, CLEAN_NODE_RUNTIME: 'false',
         DEPLOY_TIMEOUT_MINUTES: '1', FAIL_SETTINGS: String(failSettings), SLOT: '', SCENARIO: '',
         API_ENVIRONMENT: 'dev', EXPECT_VERSION: '1.2.3', ...overrides },
     });
     assert.equal(result.status, 0, result.stderr + result.stdout);
     const read = file => fs.existsSync(path.join(root, file)) ? fs.readFileSync(path.join(root, file), 'utf8') : '';
-    return { az: read('az.calls'), curl: read('curl.calls'), failure: read('deploy_fail.txt'), output: result.stdout };
+    return { az: read('az.calls'), curl: read('curl.calls'), failure: read('deploy_fail.txt'), order: read('order').trim().split('\n'), output: result.stdout };
   } finally {
     assert.ok(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep));
     assert.ok(path.basename(root).startsWith('immutable-package-contract-'));
@@ -91,11 +101,10 @@ exec bash "${unix(path.join(__dirname, 'deploy-package.sh'))}"
 test('Linux .NET opt-in keeps run-from-package mounted through successful upload', () => {
   const result = deploy('true');
   assert.equal(result.failure, '');
-  assert.match(result.az, /appsettings set .*WEBSITE_RUN_FROM_PACKAGE=1/);
-  assert.doesNotMatch(result.az, /appsettings delete/);
   assert.match(result.curl, /api\/zipdeploy\?isAsync=true/);
-  assert.equal(result.az.match(/appsettings set/g)?.length, 1);
-  assert.match(result.az, /BUILD_VERSION=1.2.3 ENV=dev/);
+  // Settings first, then the upload at once: no fixed wait and no other settings write.
+  assert.deepEqual(result.order, ['prepare qa-rg qa-app [] dev 1.2.3', 'upload']);
+  assert.doesNotMatch(result.az, /appsettings (set|delete)/);
   assert.equal(result.az.match(/webapp restart/g)?.length, 1);
   assert.doesNotMatch(result.az, /--slot/);
 });
@@ -104,7 +113,7 @@ test('staging waits out both the previous deployment and incomplete success befo
   const result = deploy('true', 'DOTNETCORE|10.0', false, { SLOT: 'staging', SCENARIO: 'delayed' });
   assert.equal(result.failure, '');
   assert.match(result.az, /webapp restart .*--slot staging/);
-  assert.match(result.az, /appsettings set .*--slot staging/);
+  assert.deepEqual(result.order.slice(0, 2), ['prepare qa-rg qa-app [staging] dev 1.2.3', 'upload']);
   assert.equal(result.az.match(/webapp restart/g)?.length, 1);
   assert.equal(result.curl.match(/deployments\/latest/g)?.length, 4);
 });
@@ -113,7 +122,7 @@ for (const scenario of ['baseline-failed', 'upload-failed', 'kudu-failed', 'rest
   test('immutable deployment fails closed on ' + scenario, () => {
     const result = deploy('true', 'DOTNETCORE|10.0', false, { SCENARIO: scenario });
     assert.match(result.failure, /deploy .*failed/);
-    if (scenario === 'baseline-failed') assert.doesNotMatch(result.curl, /api\/zipdeploy/);
+    if (scenario === 'baseline-failed') assert.deepEqual(result.order, [''], 'nothing is written or uploaded');
     if (scenario !== 'restart-failed') assert.doesNotMatch(result.az, /webapp restart/);
     else assert.match(result.failure, /restart-failed/);
   });
@@ -130,13 +139,14 @@ test('existing extracted Node deployment retains its original behaviour', () => 
   assert.equal(result.failure, '');
   assert.match(result.az, /appsettings delete .*WEBSITE_RUN_FROM_PACKAGE/);
   assert.match(result.az, /SCM_ZIPDEPLOY_DONOT_PRESERVE_FILETIME=1/);
-  assert.match(result.curl, /api\/zipdeploy/);
+  assert.deepEqual(result.order, ['sleep 45', 'upload']);
 });
 
-test('a failed package configuration cannot proceed to upload', () => {
+test('unconfirmed settings or SCM readiness cannot proceed to upload', () => {
   const result = deploy('true', 'DOTNETCORE|10.0', true);
-  assert.match(result.failure, /deploy failed/);
+  assert.match(result.failure, /deploy settings-preparation-failed production/);
   assert.doesNotMatch(result.curl, /api\/zipdeploy/);
+  assert.doesNotMatch(result.az, /webapp restart/);
 });
 
 for (const runtime of ['NODE|24-lts', 'PYTHON|3.12']) {
@@ -151,6 +161,8 @@ test('existing Windows OneDeploy remains supported when package mode is requeste
   const result = deploy('true', '');
   assert.equal(result.failure, '');
   assert.match(result.az, /webapp deploy .*--restart true/);
+  assert.equal(result.order.some(line => line.startsWith('prepare')), false);
+  assert.match(result.az, /appsettings set .*WEBSITE_RUN_FROM_PACKAGE=1 BUILD_VERSION=1.2.3 ENV=dev/);
   assert.doesNotMatch(result.az, /webapp restart/);
   assert.doesNotMatch(result.az, /appsettings delete/);
 });

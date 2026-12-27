@@ -30,8 +30,14 @@ https://learn.microsoft.com/en-us/azure/app-service/deploy-run-package
 
 ## What counts as a successful deployment
 
-On Linux, the upload step writes package settings together on the target.
-This can recycle the existing process. A first deployment can have no Kudu
+On Linux, the upload step compares the package settings with the target and
+writes only the differences, in one write. Such a write makes Azure replace
+the SCM container some time later; an upload in progress is then stopped. The
+step therefore waits until a different SCM process has answered for ten seconds,
+for at most ten minutes. Unchanged settings, as on a second attempt with the same
+release, are not written and need no replacement. Without a confirmed replacement
+nothing is uploaded; when the SCM cannot be asked at all, nothing is written
+either. A first deployment can have no Kudu
 history (HTTP 404). A failed baseline lookup stops the upload. After upload,
 the action waits for a new deployment ID, status 4 and `complete: true`.
 It then explicitly restarts that target once before warm-up. The later

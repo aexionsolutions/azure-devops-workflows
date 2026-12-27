@@ -52,9 +52,11 @@ Unchanged settings need an available SCM process
 but require no recycle. Failures block upload and retain diagnostics.
 
 A job-local, target-specific preparation marker prevents the composite from
-writing settings or issuing start/create operations after that gate. API callers
-and direct composite callers without this web preparation keep their existing
-configuration path; this repair does not claim to fix their settings races.
+writing settings or issuing start/create operations after that gate. Direct
+composite callers without this web preparation, and APIs that are extracted
+instead of mounted, keep their existing configuration path and fixed delay; this
+repair does not claim to fix their settings races. For mounted APIs see the
+December follow-up below.
 
 Cleanup is validated through the real direct-exec shell boundary in contract
 tests. Deployment logs use the actual observed deployment ID; `/latest/log`
@@ -84,3 +86,22 @@ It fails on v6.2.3 with the exact observed error, then passes with this repair,
 checking actual removal, preserved application files, and wrong-root refusal.
 Existing sourced-script and symlink tests remain required. This is source
 validation, not proof of successful live deployment or manual UI acceptance.
+
+## Follow-up, 27 December 2026: mounted .NET packages
+
+Mounted API packages still relied on the fixed 45-second delay. Two of one
+consumer's Dev promotions lost their first upload to it: on 17 December and on
+27 December the SCM process was replaced 15 and 18 seconds after the package had
+arrived, and Kudu later reported "Deployment has been stopped due to SCM container
+restart". What requested the replacement is not recorded; it followed the settings
+write each time. Both second attempts, with settings already in place, succeeded.
+
+In the 19 promotions of the same period that used the web gate, a replacement was
+always seen, after 77 to 205 seconds including the ten steady ones. It never ran
+into its ten-minute limit.
+
+Mounted packages now use the same gate, through `prepare-api-settings.cjs`. The
+SCM process is asked from `/home`, because `wwwroot` belongs to the package. The
+baseline lookup, the wait for a completed deployment, the single restart and both
+package checks are unchanged. The first live deployment remains necessary to
+establish the platform-side result.
