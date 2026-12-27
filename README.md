@@ -432,6 +432,7 @@ Use this workflow during release promotion after `web.zip` has already been buil
 | `warmup-url-prod` | ❌ | Production health URL used after swap/direct deploy | `https://tems-uat-web.azurewebsites.net/healthz` |
 | `warmup-timeout-minutes` | ❌ | Per-phase HTTP readiness budget, 1–60 minutes; default 20. No warm-up restarts. | `20` |
 | `clean-node-runtime` | ❌ | Set for a complete Linux Next standalone package: cleans generated Next caches/Oryx files before the upload and checks afterwards that visitors get the package's pages; default false. | `true` |
+| `page-redirects` | ❌ | With `clean-node-runtime`: pages that redirect on purpose when asked for without signing in, one `/from /to` per line. | `/account /signin` |
 | `expect-version` | ❌ | Version string to set and verify after warm-up | `1.2.3` |
 | `version-url` | ❌ | Explicit version endpoint. If omitted and warm-up ends in `/healthz`, `/_meta` is tried. | `https://tems-uat-web.azurewebsites.net/_meta` |
 | `b2c_authority` | ❌ | B2C authority used for web runtime auth settings | `https://tenant.b2clogin.com/...` |
@@ -467,12 +468,19 @@ for the command protocol, regression tests and remaining live acceptance limits.
 See [the cold-deployment investigation](docs/appservice-cold-deployment.md) for
 evidence, limits and tests.
 
-After warm-up the same option asks the deployed target for every page without
-address parameters, both finished at build time and built on request, and
-requires the package's build ID in it. A page of another build, an error or no
-answer is asked for again for up to five minutes and then fails the deployment
-by name; on staging that is before the swap. A redirect shows no page and does
-not count as confirmed. A matching version setting is not evidence for the pages.
+After warm-up the same option asks the deployed target for every page the package
+lists without address parameters, finished at build time or built on request.
+Each has to answer with its own status (200, or what the package declares, such
+as 404 for `/_not-found`) and carry the package's build ID in the field where
+Next writes it. Anything else is asked for again and then fails the deployment
+by name, five minutes at most in all. With a slot, staging is checked before the
+swap and production after it. A page the package lists without holding its file
+stops the check. A matching version setting is not evidence for the pages.
+
+A redirect counts only when it is expected, goes to its expected destination and
+is listed separately. Redirects in the site's configuration and pages finished as
+a redirect are read from the package. A page that redirects while it answers,
+for example to a sign-in, needs a line in `page-redirects`.
 
 ### api-deploy.yml
 

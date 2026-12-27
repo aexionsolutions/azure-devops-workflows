@@ -22,7 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an earlier release's pages. Next 16.3.8 and later copies finished pages into
   `.next/server/route-cache`, under a name without the build; the cleanup left that
   folder in place and every check passed. Remove it before the upload, and
-  require the package's build ID in every page the target serves.
+  require of every page the package lists that the target answers with its own
+  status and with the package's build in the field where Next writes it. With a
+  slot, check staging before the swap and production after it. A page that
+  redirects on purpose is named in the new optional input `page-redirects`.
 
 - The daily public TLS check keeps an alert open for expiry warnings at
   60, 30 and 14 days. It fails at seven days or fewer, on expiry or when

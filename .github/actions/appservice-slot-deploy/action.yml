@@ -47,6 +47,10 @@ inputs:
     description: The package is a prebuilt Next site. Removes generated Next caches and old Oryx archives before it is extracted, and checks afterwards that visitors get its pages
     required: false
     default: 'false'
+  page-redirects:
+    description: With clean-node-runtime, pages that redirect on purpose when they are asked for without signing in, one "/from /to" per line. Redirects declared in the package need no line
+    required: false
+    default: ''
   api-environment:
     description: Set ENV and BUILD_VERSION with the mounted API package settings
     required: false
@@ -145,6 +149,18 @@ runs:
         if [ ! -f "$RUNNER_TEMP/deploy_fail.txt" ] && [ ! -f "$RUNNER_TEMP/warmup_fail.txt" ]; then
           bash "${{ github.action_path }}/verify-package.sh"
         fi
+    # A version setting says which release was meant, not which pages visitors get.
+    - name: Verify released web pages on staging
+      if: inputs.clean-node-runtime == 'true' && inputs.use-slot == 'true'
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        WARM: ${{ inputs.warmup-url-staging }}
+        PAGE_REDIRECTS: ${{ inputs.page-redirects }}
+      run: |
+        if [ ! -f "$RUNNER_TEMP/deploy_fail.txt" ] && [ ! -f "$RUNNER_TEMP/warmup_fail.txt" ]; then
+          node "${{ github.action_path }}/verify-web-pages.cjs"
+        fi
     - name: Swap slots (staging -> production)
       if: inputs.use-slot == 'true' && inputs.skip-swap != 'true'
       shell: bash
@@ -203,13 +219,13 @@ runs:
         VURL: ${{ inputs.version-url }}
       run: bash "${{ github.action_path }}/verify-package.sh"
 
-    # A version setting says which release was meant, not which pages visitors get.
     - name: Verify released web pages (post warm-up)
-      if: inputs.clean-node-runtime == 'true'
+      if: inputs.clean-node-runtime == 'true' && (inputs.use-slot != 'true' || inputs.skip-swap != 'true')
       shell: bash
       env:
         PACKAGE: ${{ inputs.package }}
-        WARM: ${{ inputs.use-slot == 'true' && inputs.skip-swap == 'true' && inputs.warmup-url-staging || inputs.warmup-url-prod }}
+        WARM: ${{ inputs.warmup-url-prod }}
+        PAGE_REDIRECTS: ${{ inputs.page-redirects }}
       run: node "${{ github.action_path }}/verify-web-pages.cjs"
 
     - name: Verify expected version (post warm-up)
