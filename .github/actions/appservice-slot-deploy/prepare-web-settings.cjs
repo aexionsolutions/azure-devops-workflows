@@ -83,7 +83,7 @@ async function prepareTarget(plan, io, linux) {
   return 'changed';
 }
 
-function mainIo(env, slot, marker, linux) {
+function mainIo(env, slot, marker, linux, directory) {
   const slotArgs = slot ? ['--slot', slot] : [];
   const base = ['-g', env.RG, '-n', env.APP, ...slotArgs];
   const execute = (program, args, input, timeout = 60000) => {
@@ -103,7 +103,7 @@ function mainIo(env, slot, marker, linux) {
     const host = `https://${env.APP}${slot ? '-' + slot : ''}.scm.azurewebsites.net`;
     const raw = execute('curl', ['-fsS', '--connect-timeout', '5', '--max-time', String(Math.max(1, Math.floor(timeout / 1000))),
       '-u', `${credentials.publishingUserName}:${credentials.publishingPassword}`, '-H', 'Content-Type: application/json',
-      '--data-binary', '@-', host + '/api/command'], JSON.stringify(kudu.request(kudu.identityScript)), timeout + 1000);
+      '--data-binary', '@-', host + '/api/command'], JSON.stringify(kudu.request(kudu.identityScript, directory)), timeout + 1000);
     return kudu.result(raw, 'identity');
   }
   return {
@@ -149,5 +149,5 @@ async function main(env) {
   }
 }
 
-module.exports = { desired, changes, waitForReplacement, prepareTarget };
+module.exports = { desired, changes, waitForReplacement, prepareTarget, mainIo };
 if (require.main === module) main(process.env).catch(error => { console.error(error.message); process.exitCode = 1; });

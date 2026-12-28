@@ -2,9 +2,9 @@ const fs = require('node:fs');
 
 // Kudu's Linux starter executes argv directly (exec "$@"). A bare pipe is
 // therefore an argument to printf, not a shell pipeline. Request Bash explicitly.
-function request(script) {
+function request(script, dir = '/home/site/wwwroot') {
   const encoded = Buffer.from(script).toString('base64');
-  return { command: `bash -c "export KUDU_COMMAND_PARENT=$PPID; printf %s ${encoded} | base64 -d | bash"`, dir: '/home/site/wwwroot' };
+  return { command: `bash -c "export KUDU_COMMAND_PARENT=$PPID; printf %s ${encoded} | base64 -d | bash"`, dir };
 }
 
 function result(raw, kind) {
