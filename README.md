@@ -431,7 +431,8 @@ Use this workflow during release promotion after `web.zip` has already been buil
 | `warmup-url-staging` | ❌ | Staging health URL used before verification | `https://tems-uat-web-staging.azurewebsites.net/healthz` |
 | `warmup-url-prod` | ❌ | Production health URL used after swap/direct deploy | `https://tems-uat-web.azurewebsites.net/healthz` |
 | `warmup-timeout-minutes` | ❌ | Per-phase HTTP readiness budget, 1–60 minutes; default 20. No warm-up restarts. | `20` |
-| `clean-node-runtime` | ❌ | Opt-in generated Next cache/Oryx cleanup for a complete Linux Next standalone package; default false. | `true` |
+| `clean-node-runtime` | ❌ | Set for a complete Linux Next standalone package: cleans generated Next caches/Oryx files before the upload and checks afterwards that visitors get the package's pages; default false. | `true` |
+| `page-redirects` | ❌ | With `clean-node-runtime`: pages that redirect on purpose when asked for without signing in, one `/from /to` per line. | `/account /signin` |
 | `expect-version` | ❌ | Version string to set and verify after warm-up | `1.2.3` |
 | `version-url` | ❌ | Explicit version endpoint. If omitted and warm-up ends in `/healthz`, `/_meta` is tried. | `https://tems-uat-web.azurewebsites.net/_meta` |
 | `b2c_authority` | ❌ | B2C authority used for web runtime auth settings | `https://tenant.b2clogin.com/...` |
@@ -448,7 +449,8 @@ Linux ZipDeploy supplies the container restart; the action does not restart a
 warming container again. Package files always overwrite timestamp-matched
 copies. This does not by itself remove runtime-created files. For a prebuilt
 Next standalone package, `clean-node-runtime: true` removes only `.next/cache`,
-legacy `oryx-manifest.toml` / `node_modules.tar.*` files, and an old `node_modules`
+`.next/server/route-cache` (copies of finished pages that Next 16.3.8 and later
+writes while the site runs, named after the page and not the build), legacy `oryx-manifest.toml` / `node_modules.tar.*` files, and an old `node_modules`
 symlink, within the fixed `/home/site/wwwroot` root. Compiled pages, uploads and
 real module directories remain. Incomplete packages, non-Node runtimes, unsafe
 cache paths or cleanup failures stop deployment. Kudu command execution uses the
@@ -464,9 +466,24 @@ are issued by the composite afterwards. See [the SCM follow-up](docs/kudu-settin
 for the command protocol, regression tests and remaining live acceptance limits.
 
 See [the cold-deployment investigation](docs/appservice-cold-deployment.md) for
-evidence, limits and tests. Retained runtime files are a supported explanation
-for stale artifacts; the earlier stale-page incident's precise origin is not
-claimed proven.
+evidence, limits and tests.
+
+After warm-up the same option asks the deployed target for every page the package
+lists without address parameters, finished at build time or built on request.
+Each has to answer with its own status (200, or what the package declares, such
+as 404 for `/_not-found`) and carry the package's build ID in the field where
+Next writes it. Anything else is asked for again and then fails the deployment
+by name, five minutes at most in all. With a slot, staging is checked before the
+swap and production after it. A page the package lists without holding its file
+stops the check. A matching version setting is not evidence for the pages.
+
+A redirect counts only when it is expected, goes to its expected destination and
+is listed separately. Redirects in the site's configuration and pages finished as
+a redirect are read from the package. A page that redirects while it answers,
+for example to a sign-in, needs a line in `page-redirects`. The destination is
+worked out from the page's address, as a browser does, and only 301, 302, 303, 307
+and 308 count. A destination without a query allows the site to add one, such as
+where to return to; a query you write is meant exactly.
 
 ### api-deploy.yml
 

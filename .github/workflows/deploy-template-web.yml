@@ -44,6 +44,11 @@ on:
         required: false
         type: boolean
         default: false
+      page-redirects:
+        description: 'With clean-node-runtime: pages that redirect on purpose without signing in, one "/from /to" per line.'
+        required: false
+        type: string
+        default: ''
       expect-version:
         required: false
         type: string
@@ -303,6 +308,7 @@ jobs:
           warmup-url-prod: ${{ inputs['warmup-url-prod'] }}
           warmup-timeout-minutes: ${{ inputs['warmup-timeout-minutes'] }}
           clean-node-runtime: ${{ inputs['clean-node-runtime'] }}
+          page-redirects: ${{ inputs['page-redirects'] }}
           skip-swap: 'true'
           expect-version: ${{ inputs['expect-version'] }}
           version-url: ${{ inputs['version-url'] }}
@@ -601,6 +607,7 @@ jobs:
           skip-deploy: 'true'
           warmup-timeout-minutes: ${{ inputs['warmup-timeout-minutes'] }}
           clean-node-runtime: ${{ inputs['clean-node-runtime'] }}
+          page-redirects: ${{ inputs['page-redirects'] }}
           expect-version: ${{ inputs['expect-version'] }}
           version-url: ${{ inputs['version-url'] }}
 
