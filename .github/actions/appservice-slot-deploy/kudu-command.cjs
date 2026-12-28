@@ -9,6 +9,11 @@ function request(script, dir = '/home/site/wwwroot') {
 
 function result(raw, kind) {
   const response = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  // Report a known failure without printing remote paths or command output.
+  if (kind === 'cleanup' && response?.ExitCode === 1 && typeof response.Error === 'string' &&
+      response.Error.startsWith('Next cache still busy after four attempts.')) {
+    throw new Error('A generated Next cache stayed busy during cleanup. Check the cleanup result in the deployment diagnostics.');
+  }
   if (response?.ExitCode !== 0 || typeof response.Output !== 'string' ||
       typeof response.Error !== 'string' || response.Error.trim()) throw new Error('Kudu command failed or returned an invalid result');
   const lines = response.Output.trim().split(/\r?\n/);

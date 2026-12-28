@@ -71,6 +71,20 @@ The cleanup now removes that folder too, and the deployment checks the pages the
 target serves. A site can also stop writing the copies, with
 `experimental: { isrFlushToDisk: false }`; a rollback then finds none either.
 
+### Cleanup while the previous release is serving requests
+
+The previous process may still write a page while Kudu removes the cache.
+One deployment stopped before upload when `rm` reported that `APP_PAGE` was
+not empty. Cleanup now retries an otherwise clean nonempty-directory failure
+or a cache that immediately reappears. Each retry checks the physical path
+again. Mixed errors, unsafe paths and exhausted retries stop the upload.
+Look for the cleanup result JSON in the job's diagnostic archive.
+
+This only covers the removal window. A request can still arrive during the
+upload. Clear any remaining generated page copies safely at application
+startup before accepting traffic, disable disk writes where appropriate and
+keep the post-deployment page checks enabled.
+
 ## Validation and deployment
 
 Contract tests run the real shell scripts with synthetic curl/Azure responses

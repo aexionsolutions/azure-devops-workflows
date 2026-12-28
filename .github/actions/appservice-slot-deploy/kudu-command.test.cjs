@@ -77,6 +77,13 @@ test('the observed zero-exit base64 echo is not successful cleanup', () => {
   assert.throws(() => result({ ExitCode: 0, Output: 'IyEvdXNyL2Jpbi9lbnYgYmFzaA==|base64-d|bash\n', Error: '' }, 'cleanup'));
 });
 
+test('a busy cache is named in the job log without repeating remote paths', () => {
+  const response = { ExitCode: 1, Output: '', Error: "Next cache still busy after four attempts.\nrm: cannot remove 'private-path': Directory not empty\n" };
+  assert.throws(() => result(response, 'cleanup'), err =>
+    err.message.includes('cache stayed busy') && !err.message.includes('private-path'));
+  assert.throws(() => result(response, 'identity'), /invalid result/);
+});
+
 test('missing, malformed or contradictory cleanup results fail closed', () => {
   for (const raw of ['not JSON', '{}', JSON.stringify({ ExitCode: '0', Output: 'APP_SERVICE_NODE_CLEANUP_COMPLETE', Error: '' }),
     JSON.stringify({ ExitCode: 0, Output: 'APP_SERVICE_NODE_CLEANUP_COMPLETE', Error: 'execution error' })]) assert.throws(() => result(raw, 'cleanup'));
