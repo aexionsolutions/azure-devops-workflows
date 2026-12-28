@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Retry transient nonempty Next cache directories during Linux web deployment.
+  Recheck path safety before each attempt, keep startup files on cache failure
+  and stop before uploading if the cache stays busy.
+
 - With `clean-node-runtime`, a deployment can no longer pass while visitors get
   an earlier release's pages. Next 16.3.8 and later copies finished pages into
   `.next/server/route-cache`, under a name without the build; the cleanup left that

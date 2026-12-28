@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { result: kuduResult } = require('./kudu-command.cjs');
 const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
 const unix = value => value.replaceAll('\\', '/').replace(/^([A-Za-z]):/, (_, drive) => '/' + drive.toLowerCase());
 
@@ -26,7 +27,7 @@ function fixture(check, options = {}) {
     // Git Bash exposes Windows' temp directory through both /c/... and /tmp.
     // Use this shell's physical cwd for the positive fixture, as Kudu does.
     const parameter = options.wrongDirectory || options.wrongRoot ? '"$RUNTIME_TEST_ROOT"' : '"$(pwd -P)"';
-    fs.writeFileSync(script, `source "${unix(path.join(__dirname, 'clean-node-runtime.sh'))}"\nclean_node_runtime ${parameter}\n`);
+    fs.writeFileSync(script, `source "${unix(path.join(__dirname, 'clean-node-runtime.sh'))}"\n${options.before || ''}\nclean_node_runtime ${parameter}\n`);
     const result = spawnSync(bash, [unix(script)], {
       cwd: options.wrongDirectory ? temp : root,
       env: { ...process.env, RUNTIME_TEST_ROOT: unix(options.wrongRoot ? temp : root) },
@@ -50,6 +51,89 @@ test('clears generated caches, pages kept from an earlier release and Oryx archi
       assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), 'fixture', file);
     }
   });
+});
+
+// Model a directory entry appearing between rm's last unlink and rmdir. Use a
+// file for the counter because the cleanup captures stderr in a subshell.
+function duringRemoval(effect) {
+  return `
+sleep() { echo "$1" >> waits; }
+rm() {
+  if [ "$*" != '-rf -- .next/server/route-cache' ]; then command rm "$@"; return; fi
+  echo attempt >> attempts
+  command rm "$@"
+  ${effect}
+}
+busy() {
+  mkdir -p .next/server/route-cache/APP_PAGE
+  touch .next/server/route-cache/APP_PAGE/late
+  echo "rm: cannot remove '.next/server/route-cache/APP_PAGE': Directory not empty" >&2
+  return 1
+}`;
+}
+
+test('a transient nonempty page directory recovers without stderr that would fail Kudu', () => {
+  fixture((result, root) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    assert.match(result.stdout, /APP_SERVICE_NODE_CLEANUP_COMPLETE\s*$/);
+    assert.equal(fs.readFileSync(path.join(root, 'attempts'), 'utf8'), 'attempt\nattempt\n');
+    assert.equal(fs.existsSync(path.join(root, '.next/server/route-cache')), false);
+    assert.equal(fs.readFileSync(path.join(root, 'uploads/keep.txt'), 'utf8'), 'fixture');
+  }, { before: duringRemoval('if [ ! -f waits ]; then busy; fi') });
+});
+
+test('a continually populated cache stops the upload after bounded retries and preserves startup files', () => {
+  fixture((result, root) => {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^Next cache still busy after four attempts\./);
+    assert.match(result.stderr, /Directory not empty/);
+    assert.throws(() => kuduResult({ ExitCode: result.status, Output: result.stdout, Error: result.stderr }, 'cleanup'), /cache stayed busy/);
+    assert.doesNotMatch(result.stdout, /APP_SERVICE_NODE_CLEANUP_COMPLETE/);
+    assert.equal(fs.readFileSync(path.join(root, 'waits'), 'utf8'), '1\n2\n3\n');
+    assert.equal(fs.existsSync(path.join(root, 'node_modules.tar.zst')), true);
+  }, { before: duringRemoval('busy') });
+});
+
+test('a cache recreated just after successful removal is cleaned again', () => {
+  fixture((result, root) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.existsSync(path.join(root, '.next/server/route-cache')), false);
+    assert.equal(fs.readFileSync(path.join(root, 'waits'), 'utf8'), '1\n');
+  }, { before: duringRemoval('if [ ! -f waits ]; then mkdir .next/server/route-cache; fi') });
+});
+
+test('a successful exit with an unexpected warning cannot become success', () => {
+  fixture((result, root) => {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /unexpected warning/);
+    assert.equal(fs.existsSync(path.join(root, 'waits')), false);
+    assert.doesNotMatch(result.stdout, /APP_SERVICE_NODE_CLEANUP_COMPLETE/);
+  }, { before: duringRemoval('echo "unexpected warning" >&2') });
+});
+
+test('other removal errors are never retried, even with a nonempty directory error', () => {
+  fixture((result, root) => {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Permission denied/);
+    assert.equal(fs.existsSync(path.join(root, 'waits')), false);
+    assert.doesNotMatch(result.stdout, /APP_SERVICE_NODE_CLEANUP_COMPLETE/);
+  }, { before: duringRemoval('echo "rm: Permission denied" >&2; busy') });
+});
+
+test('a parent replaced with a symlink between attempts cannot redirect the retry', { skip: process.platform === 'win32' }, () => {
+  fixture((result, root) => {
+    assert.equal(result.status, 1);
+    assert.equal(fs.readFileSync(path.join(root, 'uploads/route-cache/keep'), 'utf8'), 'preserve\n');
+    assert.equal(fs.readFileSync(path.join(root, 'attempts'), 'utf8'), 'attempt\n');
+    assert.doesNotMatch(result.stdout, /APP_SERVICE_NODE_CLEANUP_COMPLETE/);
+  }, { before: duringRemoval(`
+    mkdir uploads/route-cache
+    echo preserve > uploads/route-cache/keep
+    mv .next/server .next/previous
+    ln -s ../uploads .next/server
+    echo "rm: cannot remove '.next/server/route-cache/APP_PAGE': Directory not empty" >&2
+    return 1`) });
 });
 
 for (const option of ['wrongDirectory', 'wrongRoot']) test(`refuses ${option} before deleting anything`, () => {

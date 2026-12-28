@@ -452,7 +452,10 @@ Next standalone package, `clean-node-runtime: true` removes only `.next/cache`,
 `.next/server/route-cache` (copies of finished pages that Next 16.3.8 and later
 writes while the site runs, named after the page and not the build), legacy `oryx-manifest.toml` / `node_modules.tar.*` files, and an old `node_modules`
 symlink, within the fixed `/home/site/wwwroot` root. Compiled pages, uploads and
-real module directories remain. Incomplete packages, non-Node runtimes, unsafe
+real module directories remain. If a generated cache stays nonempty or reappears
+during removal, cleanup rechecks the path and retries after 1, 2 and 3 seconds.
+Startup files are removed only after both cache removals succeed.
+Incomplete packages, non-Node runtimes, unsafe
 cache paths or cleanup failures stop deployment. Kudu command execution uses the
 same deployment credentials as ZipDeploy. Cleanup is not enabled for existing
 consumers unless they opt in. Cleanup must return its explicit completion marker;
